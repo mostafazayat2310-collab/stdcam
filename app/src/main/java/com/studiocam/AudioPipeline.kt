@@ -11,15 +11,18 @@ import android.os.SystemClock
 import com.studiocam.dsp.Biquad
 import com.studiocam.dsp.ProVoiceChain
 import com.studiocam.dsp.SpectralDenoiser
+import com.studiocam.dsp.StudioChain
 import com.studiocam.dsp.StudioReverb
+import com.studiocam.dsp.VoiceGate
+import android.media.audiofx.NoiseSuppressor
 import com.studiocam.dsp.softLimit
 import kotlin.math.abs
 import kotlin.math.max
 
 /** Live audio settings, changeable while recording. */
 class AudioSettings {
-    /** 0 = Raw, 1 = Clean (noise cancel), 2 = Pro Mic (noise cancel + studio voice). */
-    @Volatile var micMode = 2
+    /** 0 = Raw, 1 = Clean, 2 = Pro Mic, 3 = Studio (broadcast chain: leveler + multiband + limiter). */
+    @Volatile var micMode = 3
     /** 0 = Off, 1 = Soft, 2 = Hall, 3 = Cathedral. */
     @Volatile var reverb = 0
     /** Output peak level 0..1 for the UI meter. */
@@ -71,7 +74,13 @@ class AudioPipeline(
         val denoiser = SpectralDenoiser()
         val windHpf = Biquad.highPass(FS, 90f, 0.707f)
         val pro = ProVoiceChain(FS)
+        val studio = StudioChain(FS)
         val reverb = StudioReverb(FS)
+        val gate = VoiceGate(FS)
+        val platformNs: NoiseSuppressor? = try {
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId) else null
+        } catch (_: Exception) { null }
+        var lastMode = -1
 
         val shorts = ShortArray(BLOCK)
         val block = FloatArray(BLOCK)
@@ -105,15 +114,21 @@ class AudioPipeline(
 
                 val mode = settings.micMode
                 val rv = settings.reverb
+                if (mode != lastMode) {
+                    try { platformNs?.setEnabled(mode >= 1) } catch (_: Exception) {}
+                    lastMode = mode
+                }
 
                 // Denoiser always runs so its noise profile stays learned when switching modes.
                 denoiser.process(block)
                 if (mode == 0) {
                     System.arraycopy(rawCopy, 0, block, 0, BLOCK)
                 } else if (mode == 1) {
-                    for (i in 0 until BLOCK) block[i] = windHpf.process(block[i])
+                    for (i in 0 until BLOCK) block[i] = gate.process(windHpf.process(block[i]))
+                } else if (mode == 2) {
+                    for (i in 0 until BLOCK) block[i] = pro.process(gate.process(block[i]))
                 } else {
-                    for (i in 0 until BLOCK) block[i] = pro.process(block[i])
+                    for (i in 0 until BLOCK) block[i] = studio.process(gate.process(block[i]))
                 }
 
                 if (rv > 0) reverb.setPreset(rv)
@@ -155,6 +170,7 @@ class AudioPipeline(
             drain(true)
         } catch (_: Exception) {
         }
+        try { platformNs?.release() } catch (_: Exception) {}
         try { rec.stop() } catch (_: Exception) {}
         try { rec.release() } catch (_: Exception) {}
         try { codec.stop() } catch (_: Exception) {}

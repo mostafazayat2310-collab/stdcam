@@ -31,6 +31,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var timerText: TextView
     private lateinit var recBtn: View
     private lateinit var flipBtn: TextView
+    private lateinit var rotBtn: TextView
+    private lateinit var mirBtn: TextView
     private lateinit var levelFill: View
     private lateinit var micButtons: List<TextView>
     private lateinit var reverbButtons: List<TextView>
@@ -118,7 +120,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         panel.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5)))
 
         panel.addView(label("MIC"))
-        val mic = selector(listOf("Raw", "Clean", "Pro Mic")) { i ->
+        val mic = selector(listOf("Raw", "Clean", "Pro", "Studio")) { i ->
             settings.micMode = i
             styleSelector(micButtons, i)
         }
@@ -151,11 +153,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setOnClickListener { switchCamera() }
         }
         row.addView(flipBtn, LinearLayout.LayoutParams(dp(56), dp(56)))
+        mirBtn = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            textSize = 13f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x44FFFFFF)
+            }
+            setOnClickListener { toggleMirror() }
+        }
+        row.addView(mirBtn, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(10) })
+        updateMirLabel()
         row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         recBtn = View(this).apply { setOnClickListener { toggleRecording() } }
         row.addView(recBtn, LinearLayout.LayoutParams(dp(72), dp(72)))
         row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        row.addView(View(this), LinearLayout.LayoutParams(dp(56), dp(56)))
+        rotBtn = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            textSize = 13f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x44FFFFFF)
+            }
+            setOnClickListener { cycleRotation() }
+        }
+        row.addView(rotBtn, LinearLayout.LayoutParams(dp(56), dp(56)))
+        updateRotLabel()
         panel.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
         styleRecButton()
@@ -212,6 +237,48 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setStroke(dp(4), Color.WHITE)
         }
         flipBtn.alpha = if (recording) 0.3f else 1f
+        if (::rotBtn.isInitialized) updateRotLabel()
+        updateMirLabel()
+    }
+
+    // ---------------- Video rotation (fixes upside-down / sideways files) ----------------
+
+    private fun prefKey() = if (facing == CameraCharacteristics.LENS_FACING_FRONT) "rot_front" else "rot_back"
+
+    private fun rotOffset() = getSharedPreferences("studiocam", MODE_PRIVATE).getInt(prefKey(), 0)
+
+    private fun videoHint() = (camera.sensorOrientation + rotOffset()) % 360
+
+    private fun updateRotLabel() {
+        rotBtn.text = "ROT\n" + rotOffset() + "\u00B0"
+        rotBtn.alpha = if (recording) 0.3f else 1f
+    }
+
+    private fun cycleRotation() {
+        if (recording || saving) return
+        val next = (rotOffset() + 90) % 360
+        getSharedPreferences("studiocam", MODE_PRIVATE).edit().putInt(prefKey(), next).apply()
+        updateRotLabel()
+        Toast.makeText(this, "Saved video rotation offset: $next\u00B0 (record a short test)", Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------- Front camera mirror ----------------
+
+    private fun mirrorOn() = getSharedPreferences("studiocam", MODE_PRIVATE).getBoolean("mirror_front", true)
+
+    private fun updateMirLabel() {
+        if (!::mirBtn.isInitialized) return
+        mirBtn.text = "MIR\n" + (if (mirrorOn()) "ON" else "OFF")
+        val front = facing == CameraCharacteristics.LENS_FACING_FRONT
+        mirBtn.alpha = if (recording || !front) 0.3f else 1f
+    }
+
+    private fun toggleMirror() {
+        if (recording || saving || facing != CameraCharacteristics.LENS_FACING_FRONT) return
+        val v = !mirrorOn()
+        getSharedPreferences("studiocam", MODE_PRIVATE).edit().putBoolean("mirror_front", v).apply()
+        updateMirLabel()
+        Toast.makeText(this, if (v) "Front video mirrored" else "Front video not mirrored", Toast.LENGTH_SHORT).show()
     }
 
     // ---------------- Camera / recording ----------------
@@ -237,6 +304,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         cameraOpen = false
         facing = if (facing == CameraCharacteristics.LENS_FACING_BACK)
             CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        updateRotLabel()
+        updateMirLabel()
         tryOpenCamera()
     }
 
@@ -252,7 +321,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         if (!surfaceReady || !cameraOpen) return
         try {
-            recorder.start(surfaceView.holder.surface)
+            recorder.start(surfaceView.holder.surface, videoHint(), mirrorOn())
             recording = true
             startedAtMs = SystemClock.elapsedRealtime()
             styleRecButton()

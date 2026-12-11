@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.hardware.camera2.CameraCharacteristics
 import android.view.Surface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,8 +25,9 @@ class Recorder(
     private var hub: MuxerHub? = null
     private var video: VideoEncoder? = null
     private var audio: AudioPipeline? = null
+    private var gl: GlMirror? = null
 
-    fun start(preview: Surface) {
+    fun start(preview: Surface, orientationHint: Int, mirror: Boolean) {
         val baseUs = SystemClock.elapsedRealtimeNanos() / 1000
         val name = "StudioCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
         val values = ContentValues().apply {
@@ -42,7 +44,7 @@ class Recorder(
         pfd = p
 
         val muxer = MediaMuxer(p.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        muxer.setOrientationHint(camera.sensorOrientation)
+        muxer.setOrientationHint(orientationHint)
         val h = MuxerHub(muxer)
         hub = h
 
@@ -54,7 +56,18 @@ class Recorder(
         a.start()
         audio = a
 
-        camera.startRecording(preview, v.inputSurface)
+        var camSurface = v.inputSurface
+        if (mirror && camera.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            try {
+                val g = GlMirror(v.inputSurface, camera.videoSize.width, camera.videoSize.height)
+                g.start()
+                gl = g
+                camSurface = g.inputSurface
+            } catch (_: Exception) {
+                gl = null   // fall back to direct (unmirrored) recording
+            }
+        }
+        camera.startRecording(preview, camSurface)
     }
 
     fun stop(preview: Surface, onDone: (Boolean) -> Unit) {
@@ -62,6 +75,8 @@ class Recorder(
             var ok = false
             try {
                 camera.stopFrames()
+                gl?.stop()
+                gl = null
                 video?.stop()
                 audio?.stop()
                 ok = hub?.stop() ?: false

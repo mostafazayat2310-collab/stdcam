@@ -62,8 +62,8 @@ class Fft(private val n: Int) {
         }
         if (inverse) {
             for (i in 0 until n) {
-re[i] = re[i] / n
-im[i] = im[i] / n
+                re[i] /= n
+                im[i] /= n
             }
         }
     }
@@ -152,8 +152,8 @@ class SpectralDenoiser {
         const val BINS = N / 2 + 1
 
         // ---- Tuning knobs ----
-        private const val OVER_SUBTRACTION = 2.2f   // higher = more noise removed, more artifacts
-        private const val FLOOR = 0.08f              // minimum gain (0.08 ~ -22 dB)
+        private const val OVER_SUBTRACTION = 3.0f   // higher = more noise removed, more artifacts
+        private const val FLOOR = 0.035f             // minimum gain (~ -29 dB)
         private const val NOISE_RISE = 1.003f        // how fast the noise floor estimate may grow per hop
     }
 
@@ -211,6 +211,47 @@ class SpectralDenoiser {
             block[i] = tail[i] + re[i] * win[i]
             tail[i] = re[HOP + i] * win[HOP + i]
         }
+    }
+}
+
+
+/**
+ * Voice-focused gate: learns how loud the speaker is (close to the mic) and cuts anything
+ * much quieter than that (people talking nearby, rustling, room noise between words).
+ */
+class VoiceGate(fs: Int) {
+    companion object {
+        // ---- Tuning knobs ----
+        private const val REL = 0.15f          // open threshold relative to voice level (0.15 ~ -16 dB). Higher = stricter.
+        private const val ABS_MIN = 0.003f     // never open below this level (~ -50 dB)
+        private const val MIN_SPEECH = 0.02f   // lowest assumed voice level
+        private const val CLOSED = 0.05f       // gain when closed (~ -26 dB)
+    }
+
+    private val envAtk = Math.exp(-1.0 / (0.002 * fs)).toFloat()
+    private val envRel = Math.exp(-1.0 / (0.060 * fs)).toFloat()
+    private val speechDecay = Math.exp(Math.log(0.707) / fs).toFloat()   // -3 dB per second
+    private val gAtk = Math.exp(-1.0 / (0.003 * fs)).toFloat()
+    private val gRel = Math.exp(-1.0 / (0.150 * fs)).toFloat()
+    private val holdSamples = (0.12 * fs).toInt()
+
+    private var env = 0f
+    private var speech = MIN_SPEECH
+    private var gain = 1f
+    private var hold = 0
+
+    fun process(x: Float): Float {
+        val a = abs(x)
+        env = if (a > env) envAtk * env + (1f - envAtk) * a else envRel * env + (1f - envRel) * a
+        speech = if (env > speech) speech + (env - speech) * 0.00005f
+        else max(speech * speechDecay, MIN_SPEECH)
+        val thr = max(speech * REL, ABS_MIN)
+        val open = env > thr
+        if (open) hold = holdSamples else if (hold > 0) hold--
+        val target = if (open || hold > 0) 1f else CLOSED
+        gain = if (target > gain) gAtk * gain + (1f - gAtk) * target
+        else gRel * gain + (1f - gRel) * target
+        return x * gain
     }
 }
 
@@ -296,10 +337,12 @@ class StudioReverb(fs: Int) {
     private val apL = Array(4) { AllPass((apTune[it] * scale).toInt()) }
     private val apR = Array(4) { AllPass(((apTune[it] + spread) * scale).toInt()) }
 
-    private val pd = FloatArray((0.030 * fs).toInt())   // 30 ms pre-delay keeps words clear
+    private val pd = FloatArray((0.040 * fs).toInt())   // 40 ms pre-delay keeps words clear
     private var pdIdx = 0
-    private val sendHp = Biquad.highPass(fs, 220f, 0.707f)
-    private val sendLp = Biquad.lowPass(fs, 5500f, 0.707f)
+    private val sendHp = Biquad.highPass(fs, 300f, 0.707f)
+    private val sendLp = Biquad.lowPass(fs, 3800f, 0.707f)
+    private val wetLpL = Biquad.lowPass(fs, 4500f, 0.707f)
+    private val wetLpR = Biquad.lowPass(fs, 4500f, 0.707f)
 
     var outL = 0f
         private set
@@ -316,9 +359,9 @@ class StudioReverb(fs: Int) {
         if (p == preset) return
         preset = p
         when (p) {
-            1 -> { fb = 0.84f; damp = 0.50f; wet = 0.25f }
-            2 -> { fb = 0.90f; damp = 0.45f; wet = 0.40f }
-            else -> { fb = 0.945f; damp = 0.35f; wet = 0.65f }
+            1 -> { fb = 0.82f; damp = 0.60f; wet = 0.065f }
+            2 -> { fb = 0.87f; damp = 0.55f; wet = 0.12f }
+            else -> { fb = 0.91f; damp = 0.50f; wet = 0.22f }
         }
     }
 
@@ -339,12 +382,145 @@ class StudioReverb(fs: Int) {
             r = apR[i].process(r)
         }
         val g = wet * 3f * (1f - fb) / 0.16f
-        outL = x + l * g
-        outR = x + r * g
+        outL = x + wetLpL.process(l) * g
+        outR = x + wetLpR.process(r) * g
     }
 }
 
 fun softLimit(x: Float): Float {
     val a = abs(x)
     return if (a < 0.8f) x else sign(x) * (0.8f + 0.2f * tanh((a - 0.8f) / 0.2f))
+}
+
+
+/** Linkwitz-Riley 4th order crossover. Call split(), then read lo / hi. */
+class Crossover(fs: Int, f: Float) {
+    private val lp1 = Biquad.lowPass(fs, f, 0.7071f)
+    private val lp2 = Biquad.lowPass(fs, f, 0.7071f)
+    private val hp1 = Biquad.highPass(fs, f, 0.7071f)
+    private val hp2 = Biquad.highPass(fs, f, 0.7071f)
+    var lo = 0f
+        private set
+    var hi = 0f
+        private set
+
+    fun split(x: Float) {
+        lo = lp2.process(lp1.process(x))
+        hi = hp2.process(hp1.process(x))
+    }
+}
+
+/** Slow adaptive leveler (like Auphonic's "Adaptive Leveler"): evens out loud and quiet speakers/passages. */
+class Leveler(fs: Int) {
+    companion object {
+        // ---- Tuning knobs ----
+        private const val TARGET_DB = -18f   // target short-term RMS (about -16 LUFS for speech after limiting)
+        private const val FREEZE_DB = -48f   // below this level the gain is frozen (don't boost noise)
+        private const val MIN_GAIN_DB = -12f
+        private const val MAX_GAIN_DB = 20f
+    }
+
+    private val rmsCoef = Math.exp(-1.0 / (0.4 * fs)).toFloat()
+    private val up = Math.exp(-1.0 / (1.0 * fs)).toFloat()      // gain increases slowly (1 s)
+    private val down = Math.exp(-1.0 / (0.25 * fs)).toFloat()   // gain decreases faster (250 ms)
+    private var ms = 1e-6f
+    private var gainDb = 0f
+    private var targetDb = 0f
+    private var count = 0
+    private var lin = 1f
+
+    fun process(x: Float): Float {
+        ms = rmsCoef * ms + (1f - rmsCoef) * x * x
+        if (++count >= 32) {
+            count = 0
+            val db = 10f * log10(ms + 1e-12f)
+            if (db > FREEZE_DB) targetDb = (TARGET_DB - db).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+            lin = 10f.pow(gainDb / 20f)
+        }
+        gainDb = if (targetDb > gainDb) up * gainDb + (1f - up) * targetDb
+        else down * gainDb + (1f - down) * targetDb
+        return x * lin
+    }
+}
+
+/** Look-ahead peak limiter (1.5 ms), ceiling about -1 dBFS. */
+class LookaheadLimiter(fs: Int, private val ceiling: Float = 0.89f) {
+    private val len = max((0.0015 * fs).toInt(), 8)
+    private val buf = FloatArray(len)
+    private val absBuf = FloatArray(len)
+    private var idx = 0
+    private var gain = 1f
+    private val atk = Math.exp(-1.0 / (0.0004 * fs)).toFloat()
+    private val rel = Math.exp(-1.0 / (0.08 * fs)).toFloat()
+
+    fun process(x: Float): Float {
+        val delayed = buf[idx]
+        buf[idx] = x
+        absBuf[idx] = abs(x)
+        if (++idx >= len) idx = 0
+        var peak = 0f
+        for (v in absBuf) if (v > peak) peak = v
+        val target = if (peak > ceiling) ceiling / peak else 1f
+        val c = if (target < gain) atk else rel
+        gain = target + (gain - target) * c
+        return delayed * gain
+    }
+}
+
+/**
+ * "Studio" chain, inspired by Auphonic's broadcast processing:
+ * clean-up EQ -> de-esser -> adaptive leveler (loudness target) -> 3-band compressor -> peak limiter.
+ */
+class StudioChain(fs: Int) {
+    companion object {
+        private const val SIB_THR = 0.03f   // de-esser threshold (~ -30 dBFS in the 5-9.5 kHz band)
+    }
+
+    private val hpf = Biquad.highPass(fs, 80f, 0.707f)
+    private val mud = Biquad.peaking(fs, 250f, 1.0f, -2f)
+    private val presence = Biquad.peaking(fs, 3000f, 1.0f, 2.5f)
+    private val air = Biquad.highShelf(fs, 10000f, 2f)
+
+    private val sibHp = Biquad.highPass(fs, 5000f, 0.707f)
+    private val sibLp = Biquad.lowPass(fs, 9500f, 0.707f)
+    private val sibAtk = Math.exp(-1.0 / (0.001 * fs)).toFloat()
+    private val sibRel = Math.exp(-1.0 / (0.040 * fs)).toFloat()
+    private var sibEnv = 0f
+
+    private val leveler = Leveler(fs)
+
+    private val x1 = Crossover(fs, 250f)
+    private val x2Low = Crossover(fs, 3000f)    // keeps the low band phase-aligned with the others
+    private val x2High = Crossover(fs, 3000f)
+    private val compLow = Compressor(fs, -26f, 2.5f, 15f, 200f, 0f)
+    private val compMid = Compressor(fs, -24f, 3.0f, 8f, 120f, 0f)
+    private val compHigh = Compressor(fs, -28f, 2.0f, 3f, 80f, 0f)
+
+    private val limiter = LookaheadLimiter(fs)
+
+    fun process(x: Float): Float {
+        var y = hpf.process(x)
+        y = mud.process(y)
+        y = presence.process(y)
+        y = air.process(y)
+
+        // De-esser
+        val sib = sibLp.process(sibHp.process(y))
+        val a = abs(sib)
+        sibEnv = if (a > sibEnv) sibAtk * sibEnv + (1f - sibAtk) * a else sibRel * sibEnv + (1f - sibRel) * a
+        val g = if (sibEnv > SIB_THR) max((SIB_THR / sibEnv).pow(0.8f), 0.35f) else 1f
+        y -= sib * (1f - g)
+
+        // Loudness leveler
+        y = leveler.process(y)
+
+        // 3-band compression
+        x1.split(y)
+        x2Low.split(x1.lo)
+        val low = x2Low.lo + x2Low.hi
+        x2High.split(x1.hi)
+        y = compLow.process(low) + compMid.process(x2High.lo) + compHigh.process(x2High.hi)
+
+        return limiter.process(y)
+    }
 }
