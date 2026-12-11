@@ -62,8 +62,8 @@ class Fft(private val n: Int) {
         }
         if (inverse) {
             for (i in 0 until n) {
-                re[i] /= n
-                im[i] /= n
+re[i] = re[i] / n
+im[i] = im[i] / n
             }
         }
     }
