@@ -89,7 +89,7 @@ class CameraController(ctx: Context) {
         }
     }
 
-    private fun createSession(surfaces: List<Surface>, template: Int) {
+    private fun createSession(surfaces: List<Surface>, template: Int, onFailed: (() -> Unit)? = null) {
         val dev = device ?: return
         try {
             session?.close()
@@ -123,14 +123,16 @@ class CameraController(ctx: Context) {
                     }
                 }
 
-                override fun onConfigureFailed(s: CameraCaptureSession) {}
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    onFailed?.invoke()
+                }
             }, handler)
         } catch (_: Exception) {
         }
     }
 
-    fun startRecording(preview: Surface, encoderSurface: Surface) {
-        handler.post { createSession(listOf(preview, encoderSurface), CameraDevice.TEMPLATE_RECORD) }
+    fun startRecording(preview: Surface, encoderSurface: Surface, onFailed: (() -> Unit)? = null) {
+        handler.post { createSession(listOf(preview, encoderSurface), CameraDevice.TEMPLATE_RECORD, onFailed) }
     }
 
     /** Stops frames flowing into the encoder (call before signalling end of stream). */

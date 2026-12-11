@@ -2,8 +2,8 @@
 
 Camera app for content creators: 1080p30 video with a studio-grade audio chain.
 
-- **MIC modes**: Raw / Clean (noise cancel + wind cut) / Pro Mic (noise cancel + studio voice EQ + compression)
-- **REVERB**: Off / Soft / Hall / Cathedral (band-limited, pre-delayed so Quran / nasheed stays clear)
+- **MIC modes**: Raw / Studio (DSP noise removal + broadcast chain) / AI (RNNoise neural noise removal + broadcast chain)
+- **REVERB**: Off / Hall / Cathedral (band-limited, pre-delayed so Quran / nasheed stays clear)
 - Front / back camera, live level meter, saves to `Movies/StudioCam`
 
 ## Build

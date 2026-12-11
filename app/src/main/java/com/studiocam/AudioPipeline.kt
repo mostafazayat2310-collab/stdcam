@@ -8,8 +8,6 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.SystemClock
-import com.studiocam.dsp.Biquad
-import com.studiocam.dsp.ProVoiceChain
 import com.studiocam.dsp.SpectralDenoiser
 import com.studiocam.dsp.StudioChain
 import com.studiocam.dsp.StudioReverb
@@ -21,8 +19,8 @@ import kotlin.math.max
 
 /** Live audio settings, changeable while recording. */
 class AudioSettings {
-    /** 0 = Raw, 1 = Clean, 2 = Pro Mic, 3 = Studio (broadcast chain: leveler + multiband + limiter). */
-    @Volatile var micMode = 3
+    /** 0 = Raw, 1 = Studio (DSP noise removal + broadcast chain), 2 = AI (neural noise removal + broadcast chain). */
+    @Volatile var micMode = 2
     /** 0 = Off, 1 = Soft, 2 = Hall, 3 = Cathedral. */
     @Volatile var reverb = 0
     /** Output peak level 0..1 for the UI meter. */
@@ -35,7 +33,7 @@ class AudioPipeline(
     private val baseUs: Long
 ) {
     companion object {
-        const val FS = 44100
+        const val FS = 48000
         const val BLOCK = SpectralDenoiser.HOP
     }
 
@@ -72,8 +70,9 @@ class AudioPipeline(
         codec.start()
 
         val denoiser = SpectralDenoiser()
-        val windHpf = Biquad.highPass(FS, 90f, 0.707f)
-        val pro = ProVoiceChain(FS)
+        val ai: RnnoiseDenoiser? = if (Rnnoise.available) {
+            try { RnnoiseDenoiser() } catch (_: Throwable) { null }
+        } else null
         val studio = StudioChain(FS)
         val reverb = StudioReverb(FS)
         val gate = VoiceGate(FS)
@@ -114,20 +113,18 @@ class AudioPipeline(
 
                 val mode = settings.micMode
                 val rv = settings.reverb
+
                 if (mode != lastMode) {
-                    try { platformNs?.setEnabled(mode >= 1) } catch (_: Exception) {}
+                    try { platformNs?.setEnabled(mode == 1) } catch (_: Exception) {}
                     lastMode = mode
                 }
 
-                // Denoiser always runs so its noise profile stays learned when switching modes.
-                denoiser.process(block)
-                if (mode == 0) {
-                    System.arraycopy(rawCopy, 0, block, 0, BLOCK)
-                } else if (mode == 1) {
-                    for (i in 0 until BLOCK) block[i] = gate.process(windHpf.process(block[i]))
-                } else if (mode == 2) {
-                    for (i in 0 until BLOCK) block[i] = pro.process(gate.process(block[i]))
-                } else {
+                if (mode == 2 && ai != null) {
+                    ai.process(block)                 // neural noise removal (RNNoise)
+                } else if (mode != 0) {
+                    denoiser.process(block)           // DSP spectral noise removal
+                }
+                if (mode != 0) {
                     for (i in 0 until BLOCK) block[i] = studio.process(gate.process(block[i]))
                 }
 
@@ -171,6 +168,7 @@ class AudioPipeline(
         } catch (_: Exception) {
         }
         try { platformNs?.release() } catch (_: Exception) {}
+        try { ai?.release() } catch (_: Exception) {}
         try { rec.stop() } catch (_: Exception) {}
         try { rec.release() } catch (_: Exception) {}
         try { codec.stop() } catch (_: Exception) {}

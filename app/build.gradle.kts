@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val withRnnoise = (project.findProperty("withRnnoise") as String?) == "true"
+
 android {
     namespace = "com.studiocam"
     compileSdk = 34
@@ -29,6 +31,14 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    if (withRnnoise) {
+        defaultConfig {
+            ndk { abiFilters.add("arm64-v8a") }
+        }
+        externalNativeBuild {
+            cmake { path = file("src/main/cpp/CMakeLists.txt") }
+        }
     }
     lint {
         abortOnError = false

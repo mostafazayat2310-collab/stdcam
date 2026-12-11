@@ -67,7 +67,14 @@ class Recorder(
                 gl = null   // fall back to direct (unmirrored) recording
             }
         }
-        camera.startRecording(preview, camSurface)
+        camera.startRecording(preview, camSurface) {
+            // GL path could not be configured: fall back to direct (unmirrored) recording.
+            if (gl != null) {
+                gl?.stop()
+                gl = null
+                camera.startRecording(preview, v.inputSurface)
+            }
+        }
     }
 
     fun stop(preview: Surface, onDone: (Boolean) -> Unit) {

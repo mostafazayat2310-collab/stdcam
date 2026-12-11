@@ -34,7 +34,9 @@ class VideoEncoder(
     private fun drainLoop() {
         val info = MediaCodec.BufferInfo()
         var track = -1
-        var arrivalShiftUs = Long.MIN_VALUE
+        var clockMode = 0            // 0 = undecided, 1 = camera clock, 2 = arrival-time clock
+        var arrivalShiftUs = 0L
+        var lastPts = -1L
         try {
             while (true) {
                 val i = codec.dequeueOutputBuffer(info, 10_000)
@@ -45,15 +47,21 @@ class VideoEncoder(
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
                     if (buf != null && info.size > 0 && track >= 0) {
                         val nowUs = SystemClock.elapsedRealtimeNanos() / 1000 - baseUs
-                        val pts: Long
-                        if (cameraClockIsRealtime) {
-                            pts = info.presentationTimeUs - baseUs
-                        } else {
-                            // Unknown camera clock: map first frame to its arrival time.
-                            if (arrivalShiftUs == Long.MIN_VALUE) arrivalShiftUs = nowUs - info.presentationTimeUs
-                            pts = info.presentationTimeUs + arrivalShiftUs
+                        if (clockMode == 0) {
+                            val cand = info.presentationTimeUs - baseUs
+                            if (cameraClockIsRealtime && cand >= -100_000 && cand <= nowUs + 100_000) {
+                                clockMode = 1
+                            } else {
+                                clockMode = 2
+                                arrivalShiftUs = nowUs - 60_000 - info.presentationTimeUs
+                            }
                         }
-                        info.presentationTimeUs = if (pts < 0) 0 else pts
+                        var pts = if (clockMode == 1) info.presentationTimeUs - baseUs
+                        else info.presentationTimeUs + arrivalShiftUs
+                        if (pts < 0) pts = 0
+                        if (pts <= lastPts) pts = lastPts + 1000   // always increasing
+                        lastPts = pts
+                        info.presentationTimeUs = pts
                         hub.write(track, buf, info)
                     }
                     codec.releaseOutputBuffer(i, false)

@@ -61,9 +61,10 @@ class Fft(private val n: Int) {
             size = size shl 1
         }
         if (inverse) {
+            val invN = 1f / n
             for (i in 0 until n) {
-re[i] = re[i] / n
-im[i] = im[i] / n
+                re[i] = re[i] * invN
+                im[i] = im[i] * invN
             }
         }
     }
